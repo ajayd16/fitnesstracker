@@ -3,7 +3,6 @@
 <head>
 <meta charset="utf-8">
 <title>12-week fitness log</title>
-<meta name="claude:search" content="A 12-week gym and running plan with a daily log. It shows the day's targets, and a person records sets, weights, runs, steps, food and body weight, marks days complete on a calendar and follows progress charts. Brick-red running track design. Also known as a workout tracker, habit tracker, training diary or fitness journal.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&display=swap">
 <style>
@@ -29,15 +28,22 @@ section{padding-block:28px}[hidden]{display:none!important}
 <style>
 header{background:var(--track);color:#fff;padding-block:14px 20px}
 .top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
-.top h1{font-size:32px}#status{font-size:14px}#status button{min-height:36px;padding:4px 10px;color:#fff;background:transparent;border-color:#fff;margin-left:8px}
+.top h1{font-size:32px}#status{font-size:14px}#status button,#signOut{font-size:14px;min-height:36px;padding:4px 10px;color:#fff;background:transparent;border-color:#fff;margin-left:8px}
 nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin-top:12px}
 nav button{background:transparent;color:#fff;border-color:transparent;padding:8px 2px}
 nav button[aria-current=page]{background:#fff;color:#a32f19}
 </style>
 <header><div class="wrap">
-<div class="top"><h1>12-week fitness log</h1><span id="status" role="status">Opening your log…</span></div>
+<div class="top"><h1>12-week fitness log</h1><span><span id="status" role="status">Opening your log…</span> <button id="signOut" hidden>Sign out</button></span></div>
 <nav aria-label="Views"><button data-tab="today">Day</button><button data-tab="calendar">Calendar</button><button data-tab="plan">Plan</button><button data-tab="progress">Progress</button></nav>
 </div></header>
+<style>
+#gate{background:var(--grass);color:#fff}#gate .wrap{padding-block:22px}#gate p{margin:6px 0 14px}#gate button{background:#fff;color:#1d6040;border-color:#fff;min-width:220px}#gateMsg:empty{display:none}#gateMsg{margin:14px 0 0!important;font-weight:600}
+#undo{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:5;background:var(--ink);color:var(--bg);border-color:var(--bg);box-shadow:0 2px 10px #0005}
+main{padding-bottom:64px}
+</style>
+<div id="gate" hidden><div class="wrap"><h2>Sign in to open your log</h2><p>Your log saves to your Google account's private space, so it opens on your phone and laptop. Anything already logged in this browser moves over.</p><button id="signIn">Sign in with Google</button><p id="gateMsg" role="alert"></p></div></div>
+<button id="undo" hidden>Undo last change</button>
 <main>
 <style>
 .hero{background:var(--track);color:#fff;padding-bottom:26px}
@@ -134,8 +140,12 @@ details{margin:8px 0 0 54px}summary{cursor:pointer;min-height:36px;font-weight:6
 <h3 style="margin:26px 0 8px">Everything you logged</h3><div id="hist"></div><p style="margin-top:14px"><button id="copy">Copy log as CSV</button> <span id="copyMsg" role="status"></span></p>
 </section></div></div>
 </main>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <script>
 {
+const CONFIG={apiKey:"AIzaSyBjrqlDAH_dOWLTLc6fKS0wJ8wstfdUN8o",authDomain:"fitnesstracker-8a630.firebaseapp.com",projectId:"fitnesstracker-8a630",storageBucket:"fitnesstracker-8a630.firebasestorage.app",messagingSenderId:"1071414708727",appId:"1:1071414708727:web:bf6625b9b4511cc9d186f2"};
 const $=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const num=v=>{const n=parseFloat(v);return Number.isFinite(n)&&n>=0?n:0},r1=n=>Math.round(n*10)/10;
 const EX={
@@ -160,14 +170,17 @@ const par=k=>{const[a,b,c]=k.split('-').map(Number);return new Date(a,b-1,c)};
 const add=(k,n)=>{const d=par(k);d.setDate(d.getDate()+n);return key(d)};
 const diff=(a,b)=>Math.round((par(b)-par(a))/864e5);
 const fmt=(k,o)=>par(k).toLocaleDateString('en-IN',o);
-let logs={},start='2026-12-28',today=key(new Date()),sel=today,tab='today',ready=false,col=null,local=false,pend=new Set(),timers={},busy={};
+let logs={},start='2026-12-28',today=key(new Date()),sel=today,tab='today',ready=false,col=null,stop=null,pend=new Set(),timers={},waiting=0,hist=[];
 const KIND=['gym','R','gym','S','gym','R','S'];
 const info=k=>{const i=diff(start,k),w=Math.min(12,Math.max(1,Math.floor(i/7)+1)),p=((i%7)+7)%7;let kind='S';
  if(i>=0){kind=KIND[p];if(kind==='gym')kind=(Math.floor(i/7)*3+p/2)%2?'B':'A'}
  return{i,w,p,plan:kind,kind:logs[k]?.kind||kind}};
 const nm=k=>({A:'Gym A',B:'Gym B',R:'Run',S:'Rest'})[k];
 const day=k=>logs[k]||{};
-const edit=()=>{const c=JSON.parse(JSON.stringify(day(sel)));logs[sel]=c;return c};
+// edit() remembers the day as it was, so Undo can put it back; typing in one field counts as one change
+const remember=(k,was,tag)=>{const l=hist.at(-1),n=Date.now();if(tag&&l&&l.tag===tag&&l.k===k&&n-l.t<5000){l.t=n;return}hist.push({k,was,tag,t:n});if(hist.length>50)hist.shift();$('undo').hidden=false};
+const edit=tag=>{const was=JSON.stringify(day(sel)),c=JSON.parse(was);remember(sel,was,tag);logs[sel]=c;return c};
+const same=o=>JSON.stringify(o,(k,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a<b?-1:1)):v);
 const sets=(e,w)=>w<3?2:EX[e].s;
 const runText=w=>{const[a,b,n]=RUN[w-1];return b?`${a} min run, ${b} min walk × ${n}`:`${a} min run without stopping`};
 const runMin=w=>{const[a,b,n]=RUN[w-1];return(a+b)*n+10};
@@ -175,22 +188,18 @@ const items=(k)=>{const x=info(k);return x.kind==='R'?['warm','run']:x.kind==='S
 const okDone=(d,id)=>!!d.ticks?.[id];
 const count=k=>{const d=day(k),x=info(k),it=items(k),h=HAB(x.w).filter(a=>a[3]);return[it.filter(i=>okDone(d,i)).length+h.filter(a=>d[a[0]]&&a[3](num(d[a[0]]))).length,it.length+h.length]};
 const hasLog=k=>{const d=day(k);return Object.entries(d).some(([a,v])=>a!=='done'&&a!=='kind'&&(a==='ticks'?Object.values(v).some(Boolean):a==='ex'?Object.values(v).some(s=>s.some(q=>q.w||q.r)):Array.isArray(v)?v.length:typeof v==='object'?Object.values(v).some(Boolean):!!v))};
-const say=(t,retry)=>{$('status').textContent=t;if(retry){const b=document.createElement('button');b.textContent='Try again';b.onclick=()=>pend.forEach(push);$('status').append(b)}};
+const say=t=>{$('status').textContent=t};
 
 // saving
-async function push(id){
- if(!ready)return;clearTimeout(timers[id]);if(busy[id])return;busy[id]=true;
- const data=id==='settings'?{start}:JSON.parse(JSON.stringify(logs[id]||{})),was=JSON.stringify(data);
- try{
-  if(local){localStorage.setItem('fitlog',JSON.stringify({logs,start}))}else await col.doc(id).set(data);
-  busy[id]=false;
-  const now=JSON.stringify(id==='settings'?{start}:logs[id]||{});
-  if(now!==was)return push(id);
-  pend.delete(id);if(!pend.size)say(local?'Saved in this browser only':'Saved');
- }catch(e){busy[id]=false;say('Not saved',true)}
+// set() stores on the device at once and resolves when the server has it, so never wait for it
+const state=()=>say(pend.size?'Saving…':waiting?(navigator.onLine?'Saving…':'Offline. Saved on this device, will sync later'):'Saved to your account');
+function push(id){
+ if(!ready||!col)return;clearTimeout(timers[id]);pend.delete(id);waiting++;const c=col;
+ c.doc(id).set(id==='settings'?{start}:JSON.parse(JSON.stringify(logs[id]||{}))).then(()=>{if(c!==col)return;waiting--;state()},e=>{if(c!==col)return;waiting--;fail(e)});state()
 }
-function save(id=sel){pend.add(id);say('Saving…');clearTimeout(timers[id]);timers[id]=setTimeout(()=>push(id),600)}
-const flush=()=>pend.forEach(push);
+function save(id=sel){pend.add(id);state();clearTimeout(timers[id]);timers[id]=setTimeout(()=>push(id),600)}
+const flush=()=>[...pend].forEach(push);
+addEventListener('online',()=>ready&&state());addEventListener('offline',()=>ready&&state());
 
 // day view
 const unit=(id,f,v,u,l)=>`<div class="unit"><input id="${id}" data-s="${f}" type="number" inputmode="decimal" min="0" step="any" value="${esc(v)}" aria-label="${esc(l)}"><span>${u}</span></div>`;
@@ -202,7 +211,7 @@ function exHtml(e){
  if(L){note=`Last time (${fmt(L.k,{day:'numeric',month:'short'})}): `+L.s.map(q=>x.t==='w'?`${esc(q.w||0)} kg × ${esc(q.r)}`:esc(q.r)+(x.t==='s'?' sec':' reps')).join(', ')+'.';
   if(L.s.length>=n&&L.s.every(q=>num(q.r)>=x.top))note+=` <span class="met">${x.t==='w'?'You hit every rep, so go up a little.':'You hit the target, so add a little.'}</span>`}
  let h='';for(let i=0;i<Math.max(n,s.length);i++){const q=s[i]||{};h+=`<div class="set ${x.t==='w'?'':'one'}"><span class="soft">Set ${i+1}</span>${x.t==='w'?unit(`w-${e}-${i}`,`${e}|${i}|w`,q.w,'kg',`${x.n} set ${i+1} weight in kg`):''}${unit(`r-${e}-${i}`,`${e}|${i}|r`,q.r,x.t==='s'?'sec':'reps',`${x.n} set ${i+1} ${x.t==='s'?'seconds':'reps'}`)}</div>`}
- return head(e,x.n,`${n} sets of ${x.r}`,note)+`<div class="sets">${h}<button class="add" data-add="${e}" id="add-${e}">Add a set</button></div><details><summary>How to do it</summary><p>${esc(x.h)}</p></details>`}
+ return head(e,x.n,`${n} sets of ${x.r}`,note)+`<div class="sets">${h}<button class="add" data-add="${e}" id="add-${e}">Add a set</button>${s.length>n?`<button class="add" data-rem="${e}">Remove last set</button>`:''}</div><details><summary>How to do it</summary><p>${esc(x.h)}</p></details>`}
 const paceT=()=>{const r=day(sel).run||{},k=num(r.km),m=num(r.min);if(!k||!m)return'Enter distance and time to see your pace.';const s=Math.round(m*60/k);return`Pace ${Math.floor(s/60)}:${String(s%60).padStart(2,'0')} per km, ${r1(k/m*60)} km/h`};
 function tasks(){
  const x=info(sel),d=day(sel),w=x.w;let h='';const wrap=s=>`<div class="ex">${s}</div>`;
@@ -282,45 +291,61 @@ document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)r
  if(s.tab){try{history.replaceState(null,'','#'+s.tab)}catch{}show(s.tab,true)}
  else if(s.day)open(s.day);
  else if(s.add){const d=edit(),w=info(sel).w;d.ex??={};const a=d.ex[s.add]??=[];while(a.length<sets(s.add,w))a.push({w:'',r:''});a.push({w:a.at(-1).w||'',r:''});$('ex-'+s.add).innerHTML=exHtml(s.add);save()}
- else if(s.del){const d=edit(),i=+s.del,[g]=d.acts.splice(i,1),on=sel;save();acts();const m=$('actMsg');m.textContent='Removed. ';const u=document.createElement('button');u.textContent='Undo';u.onclick=()=>{if(sel!==on)return;const c=edit();c.acts??=[];c.acts.splice(i,0,g);save();acts();m.textContent=''};m.append(u)}});
+ else if(s.rem){const d=edit();d.ex[s.rem].pop();$('ex-'+s.rem).innerHTML=exHtml(s.rem);save()}
+ else if(s.del){edit().acts.splice(+s.del,1);save();acts();hero();$('actMsg').textContent='Removed. Use Undo to bring it back.'}});
 $('prev').onclick=()=>{sel=add(sel,-1);drawDay()};$('next').onclick=()=>{sel=add(sel,1);drawDay()};$('jump').onclick=()=>open(today);
 $('doneBtn').onclick=()=>{const d=edit();d.done=!d.done;save();hero()};
 const tick=(d,id,v)=>{d.ticks??={};d.ticks[id]=v;const t=$('t-'+id);if(t)t.checked=v;if(v&&items(sel).every(i=>d.ticks[i]))d.done=true};
-$('today').addEventListener('input',e=>{const t=e.target,s=t.dataset;if(!ready)return;
- if(s.t){tick(edit(),s.t,t.checked)}
- else if(s.f){edit()[s.f]=t.value}
- else if(s.r){const d=edit();d.run??={};d.run[s.r]=t.value;$('pace').textContent=paceT();if(num(d.run.min)&&num(d.run.km))tick(d,'run',true)}
- else if(s.s==='inc'){const d=edit();d.inc=t.value;if(num(t.value)>=10)tick(d,'incline',true)}
- else if(s.s){const[x,i,f]=s.s.split('|'),d=edit();d.ex??={};const a=d.ex[x]??=[];while(a.length<=+i)a.push({w:'',r:''});a[+i][f]=t.value;const n=sets(x,info(sel).w);if(f==='r'&&a.filter(q=>num(q.r)).length>=n)tick(d,x,true)}
+$('today').addEventListener('input',e=>{const t=e.target,s=t.dataset,g=t.type==='checkbox'?'':t.id;if(!ready)return;
+ if(s.t){tick(edit(g),s.t,t.checked)}
+ else if(s.f){edit(g)[s.f]=t.value}
+ else if(s.r){const d=edit(g);d.run??={};d.run[s.r]=t.value;$('pace').textContent=paceT();if(num(d.run.min)&&num(d.run.km))tick(d,'run',true)}
+ else if(s.s==='inc'){const d=edit(g);d.inc=t.value;if(num(t.value)>=10)tick(d,'incline',true)}
+ else if(s.s){const[x,i,f]=s.s.split('|'),d=edit(g);d.ex??={};const a=d.ex[x]??=[];while(a.length<=+i)a.push({w:'',r:''});a[+i][f]=t.value;const n=sets(x,info(sel).w);if(f==='r'&&a.filter(q=>num(q.r)).length>=n)tick(d,x,true)}
  else return;save();hero()});
 $('kind').onchange=e=>{const d=edit();d.kind=e.target.value;save();drawDay()};
 $('actForm').onsubmit=e=>{e.preventDefault();const a={type:$('aType').value,name:$('aName').value.trim(),min:$('aMin').value,km:$('aKm').value};if(!a.name&&!a.min&&!a.km){$('actMsg').textContent='Add details, minutes or distance first.';return}const d=edit();(d.acts??=[]).push(a);save();['aName','aMin','aKm'].forEach(i=>$(i).value='');$('actMsg').textContent='';acts();hero()};
-$('start').onchange=e=>{if(!/^\d{4}-\d\d-\d\d$/.test(e.target.value))return;start=e.target.value;save('settings');drawPlan()};
+$('start').onchange=e=>{if(!/^\d{4}-\d\d-\d\d$/.test(e.target.value))return;remember('settings',start);start=e.target.value;save('settings');drawPlan()};
+$('undo').onclick=()=>{const h=hist.pop();$('undo').hidden=!hist.length;if(!h||!ready)return;if(h.k==='settings'){start=h.was;save('settings');show('plan')}else{logs[h.k]=JSON.parse(h.was);sel=h.k;save(h.k);show('today')}};
 $('copy').onclick=async()=>{const q=v=>'"'+String(v??'').replace(/"/g,'""')+'"',T='date,workout,complete,run_km,run_min,weight_kg,details\n'+Object.keys(logs).sort().map(k=>{const d=logs[k],[a,b]=runOf(d);return[k,nm(info(k).kind),d.done?'yes':'no',a||'',b||'',d.weight||'',summary(k).join('; ')].map(q).join(',')}).join('\n');try{await navigator.clipboard.writeText(T);$('copyMsg').textContent='Copied'}catch{$('copyMsg').textContent='Copying was blocked here'}};
 addEventListener('hashchange',()=>{const h=location.hash.slice(1);if(['today','calendar','plan','progress'].includes(h)&&h!==tab)show(h)});
 addEventListener('pagehide',flush);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)return flush();const n=key(new Date());if(n!==today){const was=sel===today;today=n;if(was)sel=n;show(tab)}});
 
-// loading
-let kept={};
-function opened(){ready=true;Object.entries(kept).forEach(([k,v])=>{if(k==='settings')start=v.start;else logs[k]=v;save(k)});kept={};if(!pend.size)say(local?'Saved in this browser only':'Up to date');show(tab)}
-async function load(){
- const slow=setTimeout(()=>{if(!ready)say('Still connecting to your log…')},10000);
- let db=null,user=null,id=null;
- try{if(window.claude?.use){[db,user]=await Promise.all([claude.use('db'),claude.use('user')]);if(db&&user)id=await user.id()}}catch{}
- if(!db||!id){clearTimeout(slow);local=true;try{const s=JSON.parse(localStorage.getItem('fitlog')||'{}');logs=s.logs||{};start=s.start||start}catch{}return opened()}
- col=db.collection('data/users/'+id);
- col.onSnapshot(s=>{if(!ready&&s.metadata?.fromCache)return;clearTimeout(slow);
-  const before=JSON.stringify([logs,start]);const seen=new Set();
-  s.docs.forEach(x=>{seen.add(x.id);if(pend.has(x.id))return;const v=JSON.parse(JSON.stringify(x.data()));if(x.id==='settings')start=v.start||start;else logs[x.id]=v});
-  if(!ready)return opened();
-  const f=document.activeElement;if(JSON.stringify([logs,start])!==before&&!(f&&/INPUT|TEXTAREA|SELECT/.test(f.tagName)))show(tab)
- },()=>{clearTimeout(slow);say(ready?'Connection lost. Reopen the page before logging more.':'Could not open your log. Reopen the page to try again.')});
+// signing in and loading
+function fail(e){const c=e?.code||'';say(/permission-denied/.test(c)?'Not saved: Firestore rules are blocking this. Publish the rules again.':/not-found|failed-precondition/.test(c)?'Not saved: the Firestore database is not set up yet.':'Not saved. Check your connection and reopen the page. '+c)}
+function close(){stop?.();stop=null;col=null;ready=false;logs={};start='2026-12-28';hist=[];waiting=0;Object.values(timers).forEach(clearTimeout);pend.clear();$('undo').hidden=true}
+function moveOld(){ // entries saved in this browser before sign-in existed; the account's own copy of a day wins
+ try{const t=localStorage.getItem('fitlog');if(!t)return;const o=JSON.parse(t);
+  Object.entries(o.logs||{}).forEach(([k,v])=>{if(/^\d{4}-\d\d-\d\d$/.test(k)&&!logs[k]){logs[k]=v;save(k)}});
+  if(o.start&&!hadStart&&o.start!==start){start=o.start;save('settings')}
+  localStorage.setItem('fitlog-backup',t);localStorage.removeItem('fitlog')}catch{}}
+let hadStart=false,moved=false;
+function openLog(db,user){
+ close();moved=false;hadStart=false;say('Opening your log…');const mine=col=db.collection('users').doc(user.uid).collection('days');let late=false,snap=null;
+ const take=s=>{
+  if(mine!==col)return;const cached=s.metadata.fromCache;snap=s;
+  if(!ready&&cached&&!(late&&s.docs.length))return; // a copy on this device is used only when the server is slow
+  const before=same([logs,start]);
+  s.docs.forEach(x=>{if(x.id==='settings')hadStart=true;if(pend.has(x.id))return;const v=JSON.parse(JSON.stringify(x.data()));
+   if(x.id==='settings')start=v.start||start;else{if(same(v)!==same(logs[x.id]||{})){hist=hist.filter(h=>h.k!==x.id);$('undo').hidden=!hist.length}logs[x.id]=v}});
+  const first=!ready;ready=true;if(!cached&&!moved){moved=true;moveOld()}
+  if(first){show(tab);if(cached)say('Offline. Showing the copy on this device');else state();return}
+  if(!cached&&!pend.size&&!waiting)state();
+  const f=document.activeElement;if(same([logs,start])!==before&&!(f&&/INPUT|TEXTAREA|SELECT/.test(f.tagName)))show(tab)};
+ const off=mine.onSnapshot({includeMetadataChanges:true},take,e=>{if(mine!==col)return;ready=false;lock();say(/permission-denied/.test(e.code||'')?'Could not open your log: Firestore rules are blocking it. Publish the rules again.':'Could not open your log. Reopen the page. '+(e.code||''))});stop=off;
+ setTimeout(()=>{if(mine!==col||ready)return;late=true;if(snap)take(snap);if(!ready)say('Still connecting. Check your internet connection.')},6000);
 }
-const hot=window.claude?.hot;
-hot?.snapshot?.(()=>({sel,tab,kept:Object.fromEntries([...pend].map(k=>[k,k==='settings'?{start}:logs[k]])),form:['aType','aName','aMin','aKm'].map(i=>$(i).value)}));
-function boot(d){d=d||{};if(d.sel)sel=d.sel;kept=d.kept||{};const h=location.hash.slice(1);tab=d.tab||(['calendar','plan','progress'].includes(h)?h:'today');d.form?.forEach((v,i)=>{$(['aType','aName','aMin','aKm'][i]).value=v});show(tab);load()}
-if(hot?.ready)hot.ready(boot);else boot(hot?.data);
+function boot(){
+ const h=location.hash.slice(1);show(['calendar','plan','progress'].includes(h)?h:'today');
+ if(!window.firebase?.firestore||!window.firebase?.auth)return say('Saving could not load. Check your connection and reopen the page.');
+ firebase.initializeApp(CONFIG);const auth=firebase.auth(),db=firebase.firestore();
+ db.enablePersistence({synchronizeTabs:true}).catch(()=>{}); // keeps logging working with no signal
+ auth.onAuthStateChanged(u=>{$('gate').hidden=!!u;$('signOut').hidden=!u;if(u)openLog(db,u);else{close();show(tab);say('Not signed in')}});
+ $('signIn').onclick=()=>{$('gateMsg').textContent='';auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(e=>{const c=e.code||'';if(/closed-by-user|cancelled/.test(c))return;$('gateMsg').textContent=/unauthorized-domain/.test(c)?'This site is not allowed yet. In Firebase, open Authentication, Settings, Authorized domains and add '+location.hostname+'.':/operation-not-allowed|configuration-not-found/.test(c)?'Google sign-in is not turned on yet in Firebase Authentication.':/popup-blocked/.test(c)?'Your browser blocked the sign-in window. Allow pop-ups for this site and try again.':'Sign-in did not work. '+c})};
+ $('signOut').onclick=()=>{flush();auth.signOut()};
+}
+boot();
 }
 </script>
 </body>
